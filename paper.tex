@@ -1,0 +1,203 @@
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{microtype}
+
+\title{Verified Refinement Preserves Nash}
+\author{Vladimir Kulanov}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We formalize a preservation theorem for pure Nash equilibria in deterministic two-player games. A specification assigns an abstract outcome to each strategy profile, while an implementation constructs an initial state and executes a total state transformer. If each executed outcome is related to its specification outcome and the relation preserves both players' utilities, then every specification equilibrium remains an equilibrium of the executed implementation. A Hoare triple additionally establishes a postcondition at the selected equilibrium whenever its initial state satisfies the precondition. The Lean~4 proof transports the two unilateral-deviation inequalities through utility equalities and derives the postcondition independently by applying the Hoare hypothesis.
+\end{abstract}
+
+\section{Introduction and Motivation}
+
+A pure Nash equilibrium is a strategy profile at which neither player can increase their utility by changing their own strategy while the other player's strategy is held fixed \cite{nash1951}. A verified implementation of a game must preserve the comparisons that support this claim. Even exact agreement on the outcome at the selected profile is insufficient if execution changes the utility of a unilateral deviation.
+
+This paper studies a sufficient refinement interface for equilibrium preservation. The specification and implementation share strategy types and may use different outcome representations. A relation connects abstract outcomes to executed implementation states, and utility agreement on related outcomes transfers the relevant comparisons. A separate Hoare triple \cite{hoare1969} establishes a state property at the equilibrium execution. The formalization makes the dependencies explicit: the refinement and utility hypotheses establish the equilibrium, while the Hoare and precondition hypotheses establish the state property.
+
+\section{Mathematical Model and Definitions}
+
+Let $A$ and $B$ be strategy types, $S$ the specification outcome type, and $T$ the implementation state type. The specification is a total function $\mathit{spec}\colon A\times B\to S$. The implementation initializes a state through $\mathit{impl}\colon A\times B\to T$ and executes it with $\mathit{run}\colon T\to T$. Write $F$ for the executed outcome function:
+$$
+F(a,b)=\mathit{run}(\mathit{impl}(a,b)).
+$$
+Lean represents the two-argument functions in curried form. The utility functions $u_A,u_B\colon S\to\mathbb{N}$ and $v_A,v_B\colon T\to\mathbb{N}$ assign larger values to preferred outcomes.
+
+For any outcome type $X$, outcome function $G\colon A\times B\to X$, and utilities $w_A,w_B\colon X\to\mathbb{N}$, define
+$$
+\begin{aligned}
+&\operatorname{Nash}(G,w_A,w_B,a_0,b_0)\\
+&\quad\Longleftrightarrow
+  \bigl(\forall a\in A,\ w_A(G(a,b_0))\leq w_A(G(a_0,b_0))\bigr)\\
+&\qquad\qquad{}\land
+  \bigl(\forall b\in B,\ w_B(G(a_0,b))\leq w_B(G(a_0,b_0))\bigr).
+\end{aligned}
+$$
+Weak inequalities permit ties. The candidate $(a_0,b_0)$ is supplied to the theorem, so its statement requires no finiteness, enumeration, or equilibrium-existence assumption.
+
+For state predicates $P,Q\colon T\to\mathsf{Prop}$, the Hoare predicate is
+$$
+\operatorname{Hoare}(P,Q,\mathit{run})
+\quad\Longleftrightarrow\quad
+\forall t\in T,\ P(t)\Rightarrow Q(\mathit{run}(t)).
+$$
+This definition treats execution as a total function. It contains no separate operational semantics or termination judgment.
+
+\section{Main Theorem and Proof Sketch}
+
+\noindent\textbf{Theorem (Verified refinement preserves Nash).}
+Let $R\colon S\times T\to\mathsf{Prop}$ satisfy the profilewise refinement condition
+$$
+\forall a\in A,\ \forall b\in B,\ R(\mathit{spec}(a,b),F(a,b)).
+$$
+Assume utility agreement on related outcomes:
+$$
+\forall s\in S,\ \forall t\in T,\quad
+R(s,t)\Rightarrow
+\bigl(u_A(s)=v_A(t)\land u_B(s)=v_B(t)\bigr).
+$$
+If $\operatorname{Nash}(\mathit{spec},u_A,u_B,a_0,b_0)$,
+$\operatorname{Hoare}(P,Q,\mathit{run})$, and $P(\mathit{impl}(a_0,b_0))$ hold, then
+$$
+\operatorname{Nash}(F,v_A,v_B,a_0,b_0)\land Q(F(a_0,b_0)).
+$$
+
+\medskip
+\noindent\textit{Proof.}
+Fix a unilateral deviation $a\in A$. Utility agreement and profilewise refinement give the first and last equalities below, and specification equilibrium gives the middle inequality.
+$$
+v_A(F(a,b_0))
+= u_A(\mathit{spec}(a,b_0))
+\leq u_A(\mathit{spec}(a_0,b_0))
+= v_A(F(a_0,b_0)).
+$$
+For an arbitrary deviation $b\in B$, the corresponding chain is
+$$
+v_B(F(a_0,b))
+= u_B(\mathit{spec}(a_0,b))
+\leq u_B(\mathit{spec}(a_0,b_0))
+= v_B(F(a_0,b_0)).
+$$
+Together these are the two conjuncts of implementation equilibrium. Instantiating the Hoare premise at $\mathit{impl}(a_0,b_0)$ and applying the precondition premise yields $Q(F(a_0,b_0))$. \hfill $\square$
+
+The profilewise utility equalities also give the reverse equilibrium implication by transporting each inequality in the opposite direction. Thus the two games have the same pure equilibrium profiles under the stated refinement and utility hypotheses. This observation concerns only the equilibrium component of the theorem. The postcondition separately depends on the Hoare and precondition premises.
+
+\section{Formalization Architecture in Lean 4}
+
+The development uses two transparent definitions, \verb|Hoare| and \verb|Nash|, and one theorem, \verb|verified_refinement_preserves_nash|. Lean~4 elaborates the tactic script into a proof term for kernel checking \cite{demoura2021}. The first \verb|constructor| separates equilibrium from the postcondition, and the second separates the players' deviation obligations. Each \verb|calc| block transports one \verb|Nat| inequality using the corresponding utility equality. The final branch is direct application of the Hoare hypothesis. The following source uses Lean's ASCII spellings for binders and arrows.
+
+\begin{verbatim}
+def Hoare {T : Type} (pre post : T -> Prop)
+    (run : T -> T) : Prop :=
+  forall t, pre t -> post (run t)
+
+def Nash {A B S : Type} (outcome : A -> B -> S)
+    (uA uB : S -> Nat) (a0 : A) (b0 : B) : Prop :=
+  (forall a, uA (outcome a b0) <= uA (outcome a0 b0)) /\
+  (forall b, uB (outcome a0 b) <= uB (outcome a0 b0))
+
+theorem verified_refinement_preserves_nash
+    {A B S T : Type}
+    (spec : A -> B -> S) (impl : A -> B -> T) (run : T -> T)
+    (uA uB : S -> Nat) (vA vB : T -> Nat)
+    (rel : S -> T -> Prop) (pre post : T -> Prop)
+    (a0 : A) (b0 : B)
+    (hrel : forall a b, rel (spec a b) (run (impl a b)))
+    (hA : forall s t, rel s t -> uA s = vA t)
+    (hB : forall s t, rel s t -> uB s = vB t)
+    (hNash : Nash spec uA uB a0 b0)
+    (hHoare : Hoare pre post run)
+    (hPre : pre (impl a0 b0)) :
+    Nash (fun a b => run (impl a b)) vA vB a0 b0 /\
+      post (run (impl a0 b0)) := by
+  constructor
+  . constructor
+    . intro a
+      calc
+        vA (run (impl a b0)) = uA (spec a b0) :=
+          (hA _ _ (hrel a b0)).symm
+        _ <= uA (spec a0 b0) := hNash.1 a
+        _ = vA (run (impl a0 b0)) := hA _ _ (hrel a0 b0)
+    . intro b
+      calc
+        vB (run (impl a0 b)) = uB (spec a0 b) :=
+          (hB _ _ (hrel a0 b)).symm
+        _ <= uB (spec a0 b0) := hNash.2 b
+        _ = vB (run (impl a0 b0)) := hB _ _ (hrel a0 b0)
+  . exact hHoare (impl a0 b0) hPre
+\end{verbatim}
+
+\section{Examples and Limitations}
+
+\paragraph{A completion flag.}
+Let $A=B=\{0,1\}$ and $S=\mathbb{N}\times\mathbb{N}$, with $u_A$ and $u_B$ the two projections. Define the specification by the following payoff table.
+$$
+\begin{array}{c|cc}
+ & b=0 & b=1\\ \hline
+ a=0 & (2,2) & (0,0)\\
+ a=1 & (0,0) & (1,1)
+\end{array}
+$$
+Take $T=S\times\{0,1\}$, let $\mathit{impl}(a,b)=(\mathit{spec}(a,b),0)$, and let $\mathit{run}(s,f)=(s,1)$. Set $R(s,(s',f))$ to $s=s'$ and let $v_A(s,f)=u_A(s)$ and $v_B(s,f)=u_B(s)$. Refinement and utility agreement follow from equality of the payoff component. Let $P$ require flag $0$ and $Q$ require flag $1$. Execution sets the flag to $1$ for every input, and the initial state at $(0,0)$ satisfies $P$. At $(0,0)$ each player's only distinct unilateral deviation yields $0$ instead of $2$. The theorem therefore gives equilibrium preservation and flag $1$ at its executed outcome.
+
+\paragraph{Agreement at the candidate profile.}
+In the same specification, consider an executed game that agrees at $(0,0)$ but gives player $A$ payoff $3$ at $(1,0)$. The implementation has a profitable unilateral deviation because $3>2$. This example shows where the proof uses utility agreement away from the candidate profile.
+
+\paragraph{Scope of the guarantee.}
+At a fixed candidate, the proof uses player $A$'s utility agreement only on profiles $(a,b_0)$ and player $B$'s only on profiles $(a_0,b)$. Preserving the relevant comparisons would suffice, so exact utility equality is a stronger premise than the equilibrium conclusion requires. The formal theorem takes the strategy types to be shared and the outcomes to be deterministic. Mixed strategies, probability distributions, and implementation-only strategies would require additional definitions and hypotheses. The theorem takes the refinement relation and Hoare triple as premises. Its postcondition conclusion covers the final state at the chosen profile, and its statement imposes no precondition on unilateral deviations.
+
+\section{Verification and Reproducibility}
+
+Save the Lean listing as \verb|Proof.lean| at the root of a Lake project. A minimal \verb|lakefile.toml| that includes this module in the default build is
+
+\begin{verbatim}
+name = "verified_refinement_preserves_nash"
+defaultTargets = ["Proof"]
+
+[[lean_lib]]
+name = "Proof"
+\end{verbatim}
+
+Set \verb|lean-toolchain| to an exact Lean~4 release and record that pin with the source. The listing requires no imports or external packages. From the project root, run
+
+\begin{verbatim}
+lake build
+\end{verbatim}
+
+The listing contains zero \verb|sorry| placeholders. For a dependency check, temporarily append the following command to \verb|Proof.lean| and rerun the build.
+
+\begin{verbatim}
+#print axioms verified_refinement_preserves_nash
+\end{verbatim}
+
+The expected result is an empty axiom dependency list. The refinement, utility, equilibrium, and Hoare premises are parameters of the theorem and hence do not introduce global axioms. The build command and dependency report are reproduction checks. No toolchain run or build log is reported here.
+
+\begin{thebibliography}{9}
+
+\bibitem{nash1951}
+John Nash.
+\newblock Non-Cooperative Games.
+\newblock \emph{Annals of Mathematics}, 54(2), 286--295, 1951.
+\newblock DOI \texttt{10.2307/1969529}.
+
+\bibitem{hoare1969}
+C.~A.~R. Hoare.
+\newblock An Axiomatic Basis for Computer Programming.
+\newblock \emph{Communications of the ACM}, 12(10), 576--580, 583, 1969.
+\newblock DOI \texttt{10.1145/363235.363259}.
+
+\bibitem{demoura2021}
+Leonardo de Moura and Sebastian Ullrich.
+\newblock The Lean 4 Theorem Prover and Programming Language.
+\newblock In \emph{Automated Deduction -- CADE 28}, Lecture Notes in
+Computer Science, volume 12699, pages 625--635. Springer, 2021.
+\newblock DOI \texttt{10.1007/978-3-030-79876-5\_37}.
+
+\end{thebibliography}
+
+\end{document}
